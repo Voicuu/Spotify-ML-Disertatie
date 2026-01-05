@@ -1,3 +1,10 @@
 __pycache__/
+*.py[cod]
+.venv/
+
 trained_models/
 visualizations/
+
+.idea/
+.vscode/
+.DS_Store
