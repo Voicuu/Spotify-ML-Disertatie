@@ -1,0 +1,16 @@
+services:
+  app:
+    build: .
+    ports:
+      - "8501:8501"
+    environment:
+      SPOTIFY_ML_MODEL_DIR: /app/trained_models
+    volumes:
+      - ./trained_models:/app/trained_models
+  train:
+    build: .
+    command: ["poetry", "run", "spotify-ml", "train"]
+    environment:
+      SPOTIFY_ML_MODEL_DIR: /app/trained_models
+    volumes:
+      - ./trained_models:/app/trained_models

@@ -1,7 +1,12 @@
-from imports import *
+from __future__ import annotations
+
+import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import MinMaxScaler, OneHotEncoder
 
 
-def transform_data(df, artists):
+def transform_data(df: pd.DataFrame, artists: list[str]):
     # Convert milliseconds to minutes for better interpretability
     df["duration_mins"] = df["duration_ms"] / 60000
     df.drop(columns="duration_ms", inplace=True)
