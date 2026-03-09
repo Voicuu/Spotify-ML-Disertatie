@@ -9,21 +9,50 @@ import pandas as pd
 from spotify_ml.config import DATA_PATH
 
 
+def _parse_artists(value) -> list[str]:
+    if isinstance(value, list):
+        return [str(v) for v in value]
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return []
+    if not isinstance(value, str):
+        return [str(value)]
+
+    raw = value.strip()
+    if not raw:
+        return []
+
+    try:
+        parsed = ast.literal_eval(raw)
+        if isinstance(parsed, (list, tuple, set)):
+            return [str(v) for v in parsed]
+        return [str(parsed)]
+    except (ValueError, SyntaxError):
+        # Fallback for non-Python formats such as "artist1, artist2"
+        if "," in raw:
+            return [part.strip() for part in raw.split(",") if part.strip()]
+        return [raw]
+
+
 def load_and_clean_data(data_path: str | Path | None = None) -> pd.DataFrame:
+    """
+    Load dataset and apply *minimal* cleaning:
+    - parse artists column into list
+    - fill NaNs for numeric columns
+    - leave deduplication decisions to the downstream pipeline (build_index)
+    """
     path = Path(data_path) if data_path else DATA_PATH
+    if not path.exists():
+        raise FileNotFoundError(f"Dataset not found at: {path}")
+
     df = pd.read_csv(path)
-    df = df.drop(["explicit", "id", "mode", "release_date"], axis=1, errors="ignore")
 
-    # Drop duplicates based on 'artists' and 'name'
-    df = df.drop_duplicates(subset=["artists", "name"], keep="first")
+    if "artists" in df.columns:
+        df["artists"] = df["artists"].apply(_parse_artists)
+    else:
+        df["artists"] = [[] for _ in range(len(df))]
 
-    # Fill NaN values for numeric columns only
     numeric_cols = df.select_dtypes(include=np.number).columns
-    df[numeric_cols] = df[numeric_cols].fillna(df[numeric_cols].mean())
-
-    # Convert the string representation of lists into actual lists
-    df["artists"] = df["artists"].apply(
-        lambda x: ast.literal_eval(x) if isinstance(x, str) else x
-    )
+    if len(numeric_cols) > 0:
+        df[numeric_cols] = df[numeric_cols].fillna(df[numeric_cols].median())
 
     return df
