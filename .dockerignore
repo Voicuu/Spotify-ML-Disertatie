@@ -1,7 +1,37 @@
+# VCS / IDE / OS
 .git
-.venv
-__pycache__
 .idea
-.streamlit
-trained_models
-visualizations
+.vscode
+.DS_Store
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Local envs
+.venv/
+.env
+.env.*
+
+# Streamlit local
+.streamlit/
+
+# Build / test noise
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Artifacts generated locally (we mount these instead)
+artifacts/
+trained_models/
+visualizations/
+
+# Jupyter / notebooks
+.ipynb_checkpoints/
+
+# Node (if ever)
+node_modules/

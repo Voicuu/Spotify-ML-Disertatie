@@ -4,13 +4,42 @@ services:
     ports:
       - "8501:8501"
     environment:
-      SPOTIFY_ML_MODEL_DIR: /app/trained_models
+      SPOTIFY_ML_DATA_PATH: /app/data/data.csv
+      SPOTIFY_ML_ARTIFACTS_DIR: /app/artifacts
+      SPOTIFY_CLIENT_ID: ${SPOTIFY_CLIENT_ID:-}
+      SPOTIFY_CLIENT_SECRET: ${SPOTIFY_CLIENT_SECRET:-}
+      SPOTIFY_API_TIMEOUT_SEC: ${SPOTIFY_API_TIMEOUT_SEC:-5.0}
     volumes:
-      - ./trained_models:/app/trained_models
-  train:
+      - ./data:/app/data:ro
+      - ./artifacts:/app/artifacts
+      - ./images:/app/images:ro
+    command:
+      [
+        "poetry",
+        "run",
+        "streamlit",
+        "run",
+        "app.py",
+        "--server.port=8501",
+        "--server.address=0.0.0.0",
+      ]
+
+  build-index:
     build: .
-    command: ["poetry", "run", "spotify-ml", "train"]
     environment:
-      SPOTIFY_ML_MODEL_DIR: /app/trained_models
+      SPOTIFY_ML_DATA_PATH: /app/data/data.csv
+      SPOTIFY_ML_ARTIFACTS_DIR: /app/artifacts
     volumes:
-      - ./trained_models:/app/trained_models
+      - ./data:/app/data:ro
+      - ./artifacts:/app/artifacts
+    entrypoint: ["poetry", "run", "spotify-ml", "build-index"]
+
+  ablation:
+    build: .
+    environment:
+      SPOTIFY_ML_DATA_PATH: /app/data/data.csv
+      SPOTIFY_ML_ARTIFACTS_DIR: /app/artifacts
+    volumes:
+      - ./data:/app/data:ro
+      - ./artifacts:/app/artifacts
+    entrypoint: ["poetry", "run", "spotify-ml", "ablation"]
