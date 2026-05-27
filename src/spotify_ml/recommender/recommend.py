@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import logging
+import re
+import unicodedata
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -28,6 +30,13 @@ class RecommendConfig:
     mmr_lambda: float = 0.82  # higher = more relevance, lower = more diversity
 
     use_ann: bool = True  # use ANN if available
+
+    # Perceptual deduplication: collapse tracks with the same normalized
+    # (name, artists) signature (e.g., remasters, live versions, deluxe re-releases).
+    # Disabled by default to preserve historical evaluation numbers and to keep
+    # the implicit ground-truth metrics (Hit Rate, nDCG) comparable across runs.
+    # Enable explicitly when running in production / interactive mode.
+    dedupe_by_name_artist: bool = False
 
 
 def _sanitize_cfg(cfg: RecommendConfig, n_tracks: int) -> RecommendConfig:
@@ -60,6 +69,85 @@ def _artist_set(artists_val) -> set[str]:
     if isinstance(artists_val, (list, tuple, set, np.ndarray)):
         return {str(v) for v in artists_val}
     return {str(artists_val)}
+
+
+# Suffixes commonly appended to track names that mark a different release
+# of the same underlying song (remaster, live, deluxe, etc.). They are
+# stripped before computing the deduplication signature so that
+# "Bohemian Rhapsody" and "Bohemian Rhapsody - Remastered 2011" collapse
+# into a single recommendation.
+_DEDUPE_NOISE_TOKENS = (
+    "remaster",
+    "remastered",
+    "remasterizat",
+    "live",
+    "acoustic",
+    "deluxe",
+    "edition",
+    "version",
+    "edit",
+    "radio",
+    "mix",
+    "mono",
+    "stereo",
+    "anniversary",
+    "bonus",
+    "demo",
+    "explicit",
+)
+
+
+def _normalize_track_name(name: str | None) -> str:
+    """Normalize a track name for perceptual deduplication.
+
+    Steps:
+    - Unicode NFKD normalization + accent strip
+    - Lowercase
+    - Drop content inside () and []
+    - Drop substrings after " - " that contain known noise tokens
+    - Remove non-alphanumeric characters
+    - Collapse whitespace
+    """
+    if name is None or (isinstance(name, float) and np.isnan(name)):
+        return ""
+    text = str(name)
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    text = text.lower()
+    text = re.sub(r"\([^)]*\)", " ", text)
+    text = re.sub(r"\[[^\]]*\]", " ", text)
+    # Trailing " - foo" segments that look like remaster/live/etc.
+    parts = re.split(r"\s*-\s*", text)
+    if len(parts) > 1:
+        kept = [parts[0]]
+        for seg in parts[1:]:
+            if not any(tok in seg for tok in _DEDUPE_NOISE_TOKENS):
+                kept.append(seg)
+        text = " ".join(kept)
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text
+
+
+def _normalize_artists(artists_val) -> tuple[str, ...]:
+    """Return a stable, normalized signature of the artists list."""
+    s = _artist_set(artists_val)
+    norm = []
+    for a in s:
+        a_norm = unicodedata.normalize("NFKD", str(a))
+        a_norm = "".join(ch for ch in a_norm if not unicodedata.combining(ch)).lower()
+        a_norm = re.sub(r"[^a-z0-9]+", " ", a_norm).strip()
+        if a_norm:
+            norm.append(a_norm)
+    return tuple(sorted(set(norm)))
+
+
+def _dedupe_signature(meta_row: pd.Series) -> tuple[str, tuple[str, ...]]:
+    """Build the (name, artists) signature used for perceptual deduplication."""
+    return (
+        _normalize_track_name(meta_row.get("name")),
+        _normalize_artists(meta_row.get("artists")),
+    )
 
 
 def _passes_filters(meta_row: pd.Series, cfg: RecommendConfig, query_artists: set[str]) -> bool:
@@ -174,6 +262,7 @@ def recommend_by_id(art: RecommenderArtifacts, track_id: str, cfg: RecommendConf
         meta = art.meta
 
         query_artists = _artist_set(meta.iloc[q_idx].get("artists"))
+        query_signature = _dedupe_signature(meta.iloc[q_idx])
 
         C = min(int(cfg.candidate_pool), len(art.X) - 1)
         if C <= 0:
@@ -193,13 +282,29 @@ def recommend_by_id(art: RecommenderArtifacts, track_id: str, cfg: RecommendConf
         # Compute sims for those candidates
         sims = (art.X[cand_idxs] @ q_vec).astype(float)
 
-        # Filter
+        # Filter + (optional) perceptual deduplication
+        # When enabled, the dedupe step collapses tracks that share the same
+        # normalized (name, artists) signature with the query or with an
+        # already-kept candidate. This removes remasters / live versions /
+        # deluxe re-releases from the final pool before MMR runs.
+        # Disabled by default — see RecommendConfig.dedupe_by_name_artist.
         filtered = []
         filtered_sims = []
+        seen_signatures: set[tuple[str, tuple[str, ...]]] = set()
+        if cfg.dedupe_by_name_artist and query_signature[0]:
+            seen_signatures.add(query_signature)
+
         for idx, sim in zip(cand_idxs.tolist(), sims.tolist()):
-            if _passes_filters(meta.iloc[int(idx)], cfg, query_artists):
-                filtered.append(int(idx))
-                filtered_sims.append(float(sim))
+            row = meta.iloc[int(idx)]
+            if not _passes_filters(row, cfg, query_artists):
+                continue
+            if cfg.dedupe_by_name_artist:
+                sig = _dedupe_signature(row)
+                if sig[0] and sig in seen_signatures:
+                    continue
+                seen_signatures.add(sig)
+            filtered.append(int(idx))
+            filtered_sims.append(float(sim))
             if len(filtered) >= C:
                 break
 
